@@ -10,9 +10,11 @@ const { appRouter, matchAppRoute } = await import(scannerUrl.href);
 const appDir = fileURLToPath(new URL("../app/", import.meta.url));
 const routes = await appRouter(appDir);
 const matched = matchAppRoute("/api/_release", routes);
-assert.ok(matched?.route.routeHandler, "版本接口 /api/_release 未注册：请使用 %5Frelease 目录");
+assert.ok(matched, "版本接口 /api/_release 未匹配；扫描到的路由：" + routes.map((route) => route.pattern).join(", "));
+assert.equal(matched.route.pattern, "/api/_release", "版本接口必须匹配精确路由");
+assert.ok(matched.route.routePath, "版本路由已匹配，但缺少 API handler 文件路径 routePath");
 assert.equal(
-  relative(appDir, matched.route.routeHandler).replaceAll("\\", "/"),
+  relative(appDir, matched.route.routePath).replaceAll("\\", "/"),
   "api/%5Frelease/route.ts",
   "版本接口应映射到受保护的 %5Frelease/route.ts",
 );
