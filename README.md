@@ -30,3 +30,25 @@ CF 默认注入 WORKERS_CI_COMMIT_SHA，配置会把它作为 RELEASE_COMMIT_SHA
 版本接口源码位于 `app/api/%5Frelease/route.ts`，公开 URL 仍为 `/api/_release`。App Router 会排除以 `_` 开头的私有目录，不能将源码目录直接命名为 `_release`。
 
 CF 中的 `npm run check` 会通过当前锁定 vinext 的路由扫描器，确认 `/api/_release` 确实映射到版本接口文件；仅有 TypeScript 通过不足以保证接口已注册。此检查只在 CF Workers Builds 运行。
+
+## WebMCP
+
+模板固定依赖 `@w3c/webmcp-polyfill@0.2.0`，并同步维护 `package-lock.json`。实际依赖安装仍由 Cloudflare Workers Builds 完成，不在本地绕过远程环境检查。
+
+根目录的 `instrumentation-client.ts` 使用 `@w3c/webmcp-polyfill/auto`，由 vinext 在客户端 hydration 前加载，为页面准备 `document.modelContext`。有原生 API 时保留原生实现；SSR 阶段不会访问浏览器文档。运行页面需要 HTTPS 和受支持的浏览器。用法参考 [官方文档](https://github.com/w3c-oss/webmcp-polyfill#usage)。
+
+根布局挂载 `app/components/WebMCPTools.tsx`，注册只读示例工具 `get_app_info`，返回当前页面的 `title` 和 `pathname`。组件卸载时通过 `AbortController` 注销工具；后续业务页面可以沿用这一方式注册自己的工具，不要在服务端组件中直接访问 `document`。polyfill 的初始化不代表已连接 Agent，CreatorWeave 仍需浏览器扩展来发现和调用页面工具。
+
+部署新版模板创建的应用后，可在应用自身的浏览器标签页控制台验证：
+
+```js
+const context = document.modelContext;
+if (!context) throw new Error("WebMCP 未就绪，请检查 HTTPS 和浏览器支持");
+const tool = (await context.getTools()).find(item => item.name === "get_app_info");
+if (!tool) throw new Error("示例工具尚未注册，请等待页面加载完成");
+console.log(await context.executeTool(tool, {}));
+```
+
+预期获得当前页面标题和路径。修改示例组件后，还应验证组件重新挂载不会重复注册，并确认现有 `/api/_release` 和 iframe 就绪报告仍正常。类型检查、版本路由检查及构建继续由远程 `npm run check` 和发布流水线执行。
+
+模板修改提交到 GitHub 后，需要将发布平台的 `TEMPLATE_SHA` 更新到该提交的完整 SHA，新建应用才会采用这个版本；已有应用不会自动升级。
