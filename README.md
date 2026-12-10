@@ -33,6 +33,12 @@ CF 中的 `npm run check` 会通过当前锁定 vinext 的路由扫描器，确�
 
 ## WebMCP
 
+每次新增、修改或删除业务功能，都要同步维护对应的 WebMCP 工具及其 Schema、描述和行为提示；不能只保留示例工具。沿用客户端入口注册工具，复用页面实际使用的业务逻辑、权限与 API；执行时校验参数、响应 AbortSignal，返回可 JSON 序列化的结果和可理解的业务错误。读操作声明 readOnlyHint，涉及重要副作用时声明 consequentialHint，外部数据声明 untrustedContentHint。组件卸载时通过注册用的 AbortController 注销工具。
+
+根布局将服务端配置的 `PLATFORM_ORIGIN` 传给 `WebMCPTools`；组件仅接受准确的 HTTPS origin，并在 `registerTool` 第二个参数设置 `exposedTo`。业务工具也必须沿用此配置，不能使用任意父窗口来源或通配来源。缺少或无效配置时，工具仅同源可见。
+
+发布平台为预览 iframe 委派 `allow="tools"`，使用 `getTools({ fromOrigins: [应用 origin] })` 发现后，按工具的 source/window 与 origin 限定当前 iframe，再把原始 Tool 描述符传入 `executeTool`。在平台应用页可调用 `app_release_get_app_tools` 获取全部工具元数据，调用 `app_release_call_app_tool` 并传入 `toolName`、`arguments` 执行业务工具。平台只在预览已确认就绪时中转调用；返回值是应用数据，超时、取消或刷新后不要自动重试写操作。
+
 模板固定依赖 `@w3c/webmcp-polyfill@0.2.0`，并同步维护 `package-lock.json`。实际依赖安装仍由 Cloudflare Workers Builds 完成，不在本地绕过远程环境检查。
 
 根目录的 `instrumentation-client.ts` 使用 `@w3c/webmcp-polyfill/auto`，由 vinext 在客户端 hydration 前加载，为页面准备 `document.modelContext`。有原生 API 时保留原生实现；SSR 阶段不会访问浏览器文档。运行页面需要 HTTPS 和受支持的浏览器。用法参考 [官方文档](https://github.com/w3c-oss/webmcp-polyfill#usage)。

@@ -19,7 +19,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="zh-CN" className={cn("font-sans", figtree.variable)}>
       <body>
         <TooltipProvider>{children}</TooltipProvider>
-        <WebMCPTools />
+        <WebMCPTools platformOrigin={env.PLATFORM_ORIGIN} />
         <ReleaseReporter commitSha={env.RELEASE_COMMIT_SHA} platformOrigin={env.PLATFORM_ORIGIN} />
       </body>
     </html>
