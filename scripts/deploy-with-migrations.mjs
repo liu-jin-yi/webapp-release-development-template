@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { migrations } from "../app/lib/server/migrations.ts";
 import { publishWithMigrations } from "./release-pipeline.mjs";
 import { runCf } from "./cf-command.mjs";
+import { recoveryClient } from './recovery-client.mjs';
 
 const vite = new URL("../node_modules/vite/bin/vite.js", import.meta.url);
 const root = new URL("../", import.meta.url);
@@ -13,6 +14,9 @@ try {
     commitSha: process.env.WORKERS_CI_COMMIT_SHA || "",
     migrations,
     runCf,
+    control: process.env.APP_PROJECT_ID || process.env.PLATFORM_RELEASE_KEY ? recoveryClient({
+      origin: process.env.PLATFORM_ORIGIN, projectId: process.env.APP_PROJECT_ID, key: process.env.PLATFORM_RELEASE_KEY,
+    }) : undefined,
     async build(extra) {
       // Keep normal Vite build logs visible, but never print binding metadata or credentials.
       const { spawn } = await import("node:child_process");

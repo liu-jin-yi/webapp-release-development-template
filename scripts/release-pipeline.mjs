@@ -59,7 +59,7 @@ function deploymentState(value) {
 }
 
 /** Only remote CI calls this function. No promotion happens before verified migration. */
-export async function publishWithMigrations({ workerName, commitSha, migrations, build, runCf, database = cliDatabase, log = () => {} }) {
+export async function publishWithMigrations({ workerName, commitSha, migrations, build, runCf, control, database = cliDatabase, log = () => {} }) {
   assert.match(workerName, /^[a-z0-9][a-z0-9_-]{0,62}$/, "APP_WORKER_NAME is invalid");
   assert.match(commitSha, /^[a-f0-9]{40}$/i, "WORKERS_CI_COMMIT_SHA must identify the exact release commit");
   const plan = await migrationPlan(migrations);
@@ -81,6 +81,8 @@ export async function publishWithMigrations({ workerName, commitSha, migrations,
   assert.equal(dbBinding?.type, "d1", "Uploaded version has no DB D1 binding");
   const databaseId = dbBinding.database_id ?? dbBinding.id;
   assert.match(databaseId ?? "", uuid, "Uploaded DB binding has no concrete database ID");
+  const protectedRelease = binding(version, 'RELEASE_RECOVERY_PROTOCOL')?.text === '1';
+  assert.ok(!protectedRelease || control, 'Recovery protocol requires a platform migration permit');
   const previous = await runCf(["workers", "deployments", "list", "--worker", workerName]);
   const before = deploymentState(previous);
   if (previous.deployments.length) {
@@ -96,8 +98,13 @@ export async function publishWithMigrations({ workerName, commitSha, migrations,
   }
   const db = database(databaseId, runCf);
   const release = { commitSha, versionId, workerName, schemaHash: plan.schemaHash };
+  const permit = control ? await control.begin({ versionId, commitSha }) : null;
+  assert.ok(!control || permit && typeof permit.attemptId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(permit.attemptId)
+    && Number.isSafeInteger(permit.fence) && permit.fence > 0, 'Recovery permit response is invalid; no migration attempted');
+  try {
+  if (permit) { log('recovery-point-ready', { recoveryPointId: permit.recoveryPointId }); await control.checkpoint(permit, 'migrating'); }
   log("migrating", { versionId });
-  await applyMigrations(db, migrations);
+  await applyMigrations(db, migrations, permit ? () => control.checkpoint(permit, 'migration-step') : undefined);
   assert.equal((await inspectMigrations(db, migrations)).ready, true, "Migration read-back failed");
   await recordMigrationRelease(db, migrations, release);
   assert.equal((await inspectMigrationRelease(db, migrations, release)).ready, true, "Migration release receipt is missing");
@@ -108,6 +115,7 @@ export async function publishWithMigrations({ workerName, commitSha, migrations,
   assert.equal(deploymentState(await runCf(["workers", "deployments", "list", "--worker", workerName])), before,
     "Production deployment changed while migrating; refusing to replace another release");
   log("promoting", { versionId });
+  if (permit) await control.checkpoint(permit, 'promoting');
   // Never automatically retry this write when its network outcome is unknown.
   let promotionError;
   try {
@@ -121,5 +129,10 @@ export async function publishWithMigrations({ workerName, commitSha, migrations,
     throw new Error("Promotion outcome is not confirmed; inspect the existing deployment before retrying", { cause: promotionError });
   }
   log("promoted", { versionId, schemaHash: plan.schemaHash });
+  if (permit) await control.checkpoint(permit, 'promoted');
   return { versionId, databaseId, schemaHash: plan.schemaHash };
+  } catch (error) {
+    if (permit) await control.checkpoint(permit, 'failed').catch(() => {});
+    throw error;
+  }
 }

@@ -21,7 +21,7 @@ function fixture(options = {}) {
     if (command === "workers versions get") return { id: versionId, bindings: [
       { name: "DB", type: "d1", database_id: options.databaseId ?? databaseId },
       { name: "RELEASE_VERSION", type: "version_metadata" },
-      ...Object.entries({ RELEASE_MIGRATION_PROTOCOL: "1", RELEASE_SCHEMA_HASH: schemaHash, RELEASE_COMMIT_SHA: commitSha,
+      ...Object.entries({ ...(options.protected ? { RELEASE_RECOVERY_PROTOCOL: "1" } : {}), RELEASE_MIGRATION_PROTOCOL: "1", RELEASE_SCHEMA_HASH: schemaHash, RELEASE_COMMIT_SHA: commitSha,
         RELEASE_WORKER_NAME: options.workerBinding ?? "app-a" }).map(([name, text]) => ({ name, text, type: "plain_text" })),
     ] };
     if (command === "workers deployments list") {
@@ -136,4 +136,56 @@ test("CLI output parsing accepts exact upload identities and fails closed on amb
   assert.throws(() => parseCfResult(upload, JSON.stringify({ success: false, result: { id: versionId } }), ""));
   assert.throws(() => parseCfResult(["d1", "query"], "not JSON", ""));
   assert.throws(() => parseCfResult(["workers", "triggers", "deploy"], "", "Aborted."));
+});
+
+
+test("protected releases obtain a checkpoint and fencing permit before the first D1 mutation", async () => {
+  const f = fixture({ protected: true });
+  try {
+    const permit = { attemptId: 'attempt', fence: 3, recoveryPointId: 'point' };
+    f.input.control = {
+      async begin(input) { assert.deepEqual(input, { versionId, commitSha }); f.calls.push({ command: 'control begin' }); return permit; },
+      async checkpoint(value, stage) { assert.deepEqual(value, permit); f.calls.push({ command: `control ${stage}` }); },
+    };
+    await publishWithMigrations(f.input);
+    const commands = f.calls.map(call => call.command);
+    assert.ok(commands.indexOf('control begin') < commands.findIndex(command => command.startsWith('d1 query')));
+    assert.ok(commands.indexOf('control migrating') < commands.findIndex(command => command.startsWith('d1 query')));
+    assert.ok(commands.indexOf('control promoting') < commands.indexOf('workers deployments create'));
+    assert.equal(commands.at(-1), 'control promoted');
+  } finally { f.sqlite.close(); }
+});
+
+test("missing or rejected recovery permits never fall back to unprotected migration", async () => {
+  for (const rejected of [false, true]) {
+    const f = fixture({ protected: true });
+    try {
+      if (rejected) f.input.control = { async begin() { throw new Error('checkpoint unavailable'); } };
+      await assert.rejects(publishWithMigrations(f.input));
+      assert.equal(f.calls.some(call => call.args?.[0] === 'd1' || call.command === 'workers deployments create'), false);
+    } finally { f.sqlite.close(); }
+  }
+});
+
+test("revoked migration fences and failed migrations report failure without running a restore from CI", async () => {
+  const f = fixture({ protected: true }); const stages = [];
+  try {
+    f.input.control = { async begin() { return { attemptId: 'attempt', fence: 1 }; },
+      async checkpoint(_permit, stage) { stages.push(stage); if (stage === 'migration-step') throw new Error('obsolete permit'); } };
+    await assert.rejects(publishWithMigrations(f.input));
+    assert.deepEqual(stages, ['migrating', 'migration-step', 'failed']);
+    assert.equal(f.calls.some(call => call.args?.[0] === 'd1' || call.command === 'workers deployments create'), false);
+  } finally { f.sqlite.close(); }
+});
+
+
+test("a malformed successful permit cannot accidentally enable an unprotected migration", async () => {
+  for (const permit of [null, {}, { attemptId: 'attempt', fence: 0 }]) {
+    const f = fixture({ protected: true });
+    try {
+      f.input.control = { async begin() { return permit; } };
+      await assert.rejects(publishWithMigrations(f.input));
+      assert.equal(f.calls.some(call => call.args?.[0] === 'd1' || call.command === 'workers deployments create'), false);
+    } finally { f.sqlite.close(); }
+  }
 });

@@ -128,3 +128,20 @@ console.log(await context.executeTool(tool, {}));
 预期获得当前页面标题和路径。修改示例组件后，还应验证组件重新挂载不会重复注册，并确认现有 `/api/_release` 和 iframe 就绪报告仍正常。类型检查、版本路由检查及构建继续由远程 `npm run check` 和发布流水线执行。
 
 模板修改提交到 GitHub 后，需要将发布平台的 `TEMPLATE_SHA` 更新到该提交的完整 SHA，新建应用才会采用这个版本；已有应用不会自动升级。
+
+
+## 发布前恢复点与维护控制
+
+从发布平台固定模板创建的应用通过 `APP_PROJECT_ID` 启用 `RELEASE_RECOVERY_PROTOCOL=1`。`worker-entry.ts` 使用 `release-control.ts` 包装 HTTP 入口，经平台的 `ApplicationControl` 服务绑定核对精确应用版本。维护关闭时返回 503；业务请求、响应流和 `ctx.waitUntil` 工作全部结束才归还租约。静态构建资源保留现有处理方式。
+
+远程 `npm run deploy` 先构建、上传候选版本，再凭 Builds Secret `PLATFORM_RELEASE_KEY` 请求迁移许可。平台关闭业务访问、排空原请求，并将实际成功版本与 D1 原生书签登记成恢复点后，CI 才能迁移、写入完成回执并切流。各迁移及切流阶段核对许可，无法取得许可就停止，不能退回普通部署。平台健康验证完成后开放访问。CI 不自行执行 Time Travel，也不因为网络超时推断发布已经失败。
+
+相关配置由平台管理：`APP_PROJECT_ID`、`PLATFORM_WORKER_NAME`、`PLATFORM_ORIGIN`、`PLATFORM_RELEASE_KEY`；升级已有应用时使用 `APP_DATABASE_ID` 固定实际数据库。发布控制凭据只作为 Builds Secret，不绑定到应用运行时，不写入源码、页面、WebMCP 或日志。模板自身没有 `APP_PROJECT_ID`，不会作为应用恢复目标。
+
+维护控制与恢复凭据属于基础设施，不修改 `cloudflare.config.ts`、`worker-entry.ts`、`release-control.ts`、`scripts/recovery-client.mjs`、发布脚本和 `app/lib/server/database-core.ts`。业务迁移仍只追加到 `app/lib/server/migrations.ts`；业务请求不执行迁移。不要绕过流水线直接切流。
+
+只支持通过该入口处理的 HTTP 业务，必须等待数据库写入或将后台工作交给 `ctx.waitUntil`。WebSocket、队列、定时任务、未登记异步写入或其他外部存储尚未接入配套恢复；不要绕过维护门增加这些写入入口。旧协议应用首次受控升级不允许同时增加业务迁移，没有可回退的原协议配套版本。
+
+用户在平台当前应用的“版本与数据 → 恢复点”执行应用与整库配套恢复；会覆盖恢复点之后的数据、表结构及迁移记录，保留开发源码和草稿。首版只使用 D1 原生窗口，免费 7 天、付费 30 天，Worker 版本不可用或书签过期则不能恢复。结果未知时维持维护，并核对同一任务，不重复发送恢复请求。
+
+新增许可顺序、响应流与后台租约、请求重试和凭据脱敏用例，仍由本仓库现有 CF Workers Builds 的 `npm run check` 执行。本地只编辑和静态审查，真实维护、Time Travel 与失败补偿需使用可丢弃应用远程演练。

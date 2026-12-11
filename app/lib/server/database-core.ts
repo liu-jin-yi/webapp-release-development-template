@@ -74,7 +74,8 @@ export async function assertMigrationsReady(db: D1Database, migrations: readonly
 }
 
 /** Only the remote release pipeline executes migrations, never business requests. */
-export async function applyMigrations(db: D1Database, migrations: readonly DatabaseMigration[]): Promise<void> {
+export async function applyMigrations(db: D1Database, migrations: readonly DatabaseMigration[], beforeMigration?: () => Promise<unknown>): Promise<void> {
+  await beforeMigration?.();
   const plan = await migrationPlan(migrations);
   await db.prepare(`CREATE TABLE IF NOT EXISTS _app_schema_migrations (
     id TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -86,6 +87,7 @@ export async function applyMigrations(db: D1Database, migrations: readonly Datab
   }
   const applied = new Map(results.map(row => [row.id, row.checksum]));
   for (const migration of migrations) {
+    await beforeMigration?.();
     const checksum = plan.entries.find(entry => entry.id === migration.id)!.checksum;
     if (applied.has(migration.id)) {
       if (applied.get(migration.id) !== checksum) throw new Error(`数据库迁移 ${migration.id} 已被修改；请恢复原内容并追加新迁移。`);
