@@ -7,10 +7,12 @@ export type RecoveryEnvironment = Cloudflare.Env & {
   APPLICATION_RELEASE_CONTROL?: ReleaseControl;
 };
 
+export type RecoveryFetchHandler = NonNullable<ExportedHandler<RecoveryEnvironment>['fetch']>;
+
 /** HTTP-only admission. Request bodies, response streams and waitUntil work retain the same lease. */
-export function recoveryFetch(handler: ExportedHandler<RecoveryEnvironment>['fetch']) {
-  return async (request: Request, env: RecoveryEnvironment, ctx: ExecutionContext): Promise<Response> => {
-    if (env.RELEASE_RECOVERY_PROTOCOL !== '1') return handler!(request, env, ctx);
+export function recoveryFetch(handler: RecoveryFetchHandler) {
+  return async (...[request, env, ctx]: Parameters<RecoveryFetchHandler>): Promise<Response> => {
+    if (env.RELEASE_RECOVERY_PROTOCOL !== '1') return handler(request, env, ctx);
     const control = env.APPLICATION_RELEASE_CONTROL;
     const maintenance = () => new Response('应用正在维护，请稍后重试。', { status: 503,
       headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '5' } });
@@ -35,7 +37,7 @@ export function recoveryFetch(handler: ExportedHandler<RecoveryEnvironment>['fet
       return typeof value === 'function' ? value.bind(target) : value;
     } });
     try {
-      const response = await handler!(request, env, context); handlerDone = true;
+      const response = await handler(request, env, context); handlerDone = true;
       if (!response.body) { bodyDone = true; await finish(); return response; }
       const reader = response.body.getReader();
       return new Response(new ReadableStream<Uint8Array>({

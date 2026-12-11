@@ -1,6 +1,6 @@
 import application from 'vinext/server/fetch-handler';
-import { recoveryFetch, type RecoveryEnvironment } from './release-control';
+import { recoveryFetch, type RecoveryEnvironment, type RecoveryFetchHandler } from './release-control';
 
 export default {
-  fetch: recoveryFetch(application.fetch as ExportedHandler<RecoveryEnvironment>['fetch']),
+  fetch: recoveryFetch(application.fetch as RecoveryFetchHandler),
 } satisfies ExportedHandler<RecoveryEnvironment>;
