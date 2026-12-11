@@ -19,9 +19,9 @@ CF 默认注入 WORKERS_CI_COMMIT_SHA，配置会把它作为 RELEASE_COMMIT_SHA
 
 ## 应用数据库
 
-模板在 `cloudflare.config.ts` 中固定声明 `DB: bindings.d1(...)`，数据库名为 `<APP_WORKER_NAME>-db`。每个应用使用自己的数据库，禁止绑定发布平台的 `app-release` 数据库。当前锁定的 `cf@1.0.0` 在首次远程部署时自动创建缺失的 D1；后续部署复用同一 Worker 的数据库，不通过变更应用名称或重新建库解决错误。数据库不属于 Git 仓库，重新发布不会清空数据。
+模板在 `cloudflare.config.ts` 中固定声明 `DB: bindings.d1(...)`，数据库名为 `<APP_WORKER_NAME>-db`。每个应用使用自己的数据库，禁止绑定发布平台的 `app-release` 数据库。当前锁定的 `cf@1.0.0` 在首次远程上传待发布版本时自动创建缺失的 D1；后续发布复用同一 Worker 的数据库，不通过变更应用名称或重新建库解决错误。数据库不属于 Git 仓库，重新发布不会清空数据。
 
-应用构建部署 token 除 Workers 部署权限外，还需要目标账号的 D1 创建权限。若自动建库失败，在远程构建日志中核对 D1 权限；不要把发布平台状态中的“发布平台 D1 数据库绑定”误认为应用数据库已就绪。管理员也可预先创建应用专属 D1，在该应用的 Build variables 中设置 `APP_DATABASE_ID` 固定数据库 ID；已有数据时必须固定原数据库，不能切换到新库。
+应用构建部署 token 除 Workers 部署权限外，还需要目标账号的 D1 创建和 SQL 写入权限，用于流水线建库及迁移。若自动建库失败，在远程构建日志中核对 D1 权限；不要把发布平台状态中的“发布平台 D1 数据库绑定”误认为应用数据库已就绪。管理员也可预先创建应用专属 D1，在该应用的 Build variables 中设置 `APP_DATABASE_ID` 固定数据库 ID；已有数据时必须固定原数据库，不能切换到新库。
 
 服务端从 `@/app/lib/server/database` 导入 `getDatabase()` 或 `getMigratedDatabase()`。`@/` 指向工程根目录，`@/lib/...` 不指向 `app/lib/...`。客户端不能导入这些服务端模块，只能调用业务 API。只使用明确的 `env.DB`，禁止遍历绑定或用 `typeof binding.prepare === "function"` 猜数据库：ASSETS 等 RPC 绑定可能误通过该检查，调用时才报 `The RPC receiver does not implement the method "prepare"`。
 
@@ -44,7 +44,7 @@ export const migrations: readonly DatabaseMigration[] = [
 ];
 ```
 
-在业务 API 通过参数校验和权限校验后调用 `await getMigratedDatabase()`，再执行查询或写入。迁移和成功标记在同一个 D1 `batch` 事务提交；失败会回滚且不记录成功，并发首请求可复用已完成的同一迁移。已应用的迁移有校验和，不能修改、删除或重排；字段变更用新的迁移 ID 追加，不能 `DROP TABLE` 后重建来掩盖错误。迁移错误必须让当前业务操作失败，不能返回空列表或保存成功。
+Agent 追加迁移源码并正常提交发布，CF 远程流水线会在切换正式流量前执行迁移。业务 API 在参数校验和权限校验后调用 `await getMigratedDatabase()`，这里只读核对所需迁移是否完成，不执行建表或字段修改；未就绪时返回错误。迁移和成功标记在同一个 D1 `batch` 事务提交，单项失败会回滚且不记录成功。已应用的迁移有校验和，不能修改、删除或重排；字段变更用新的迁移 ID 追加，不能 `DROP TABLE` 后重建来掩盖错误。迁移错误必须让当前业务操作失败，不能返回空列表或保存成功。
 
 API 中的数据库操作示例（放在服务端业务函数内，先校验并授权 `id`、`title`；不要开放通用 SQL 接口）：
 
@@ -63,9 +63,25 @@ const removed = await db.prepare("DELETE FROM items WHERE id = ?").bind(id).run(
 
 这些是开发示例，没有预置公开的业务写入入口；新增业务 API、界面和 WebMCP 工具时必须共用相同的业务逻辑与权限。远程 `npm run check` 使用真实 SQLite 回归验证 RPC 误识别、重复迁移、数据保留、失败回滚、并发迁移和数据库隔离。发布后仍需用已授权测试数据执行写入、重新查询、刷新和重新打开验证。
 
+### 发布前自动迁移
+
+`npm run deploy` 现在执行受远程环境检查保护的 `scripts/deploy-with-migrations.mjs`，顺序固定为：计算迁移清单指纹 → Vite 构建 → `cf workers versions create --prebuilt` 上传不接流量的版本 → 读取该精确版本的实际 DB ID → 执行迁移及回读校验 → 写入该版本的完成记录 → 应用 triggers → 切换该版本到 100% 流量。首次发布也使用相同流程，不通过先上线一个未迁移的版本来初始化。上传失败或无法取得版本、绑定等准确信息时直接停止，不退回普通 deploy。
+
+流水线使用 cf 的 D1 batch 查询适配器复用同一份 TS 迁移执行器和 `_app_schema_migrations` 历史，不另建一套 SQL 文件或 CLI 迁移账本。迁移完成记录保存在 `_app_release_migrations`，按版本 ID 分别记录 commit、Worker 和迁移指纹；重复执行不会重复迁移，旧版本的完成记录继续保留。切流前核对原活动版本的 DB ID 未改变、流量没有被其他发布更新；切流响应丢失时只查询结果，不自动再次发起切流。
+
+受保护的 `/api/_release` 会只读核对当前版本的迁移历史与完成记录，未就绪返回 503。发布平台还会读取该活动版本的 `RELEASE_MIGRATION_PROTOCOL` 和 `RELEASE_SCHEMA_HASH`，与接口返回的版本 ID 和指纹比对，通过后才标记发布成功。普通页面、业务 API、WebMCP 和 `/api/hello` 不执行迁移，也不开放通用 SQL 或公网迁移接口。
+
+`RELEASE_SCHEMA_HASH` 由脚本在远程构建时自动传入，`RELEASE_MIGRATION_PROTOCOL`、`RELEASE_WORKER_NAME` 和 `RELEASE_VERSION` 由模板声明，无需管理员新增环境变量或迁移密钥。仍使用已有的 APP_WORKER_NAME、CF 构建凭据和自动注入的 WORKERS_CI_COMMIT_SHA。不要绕过该脚本执行 `cf deploy` 或让 Agent 编辑发布基础设施。
+
+迁移必须兼容仍在运行的旧代码，优先先增加字段、补齐数据并发布兼容代码，后续版本再清理旧字段。数据库升级不能随代码回退自动撤销；迁移成功但后续上传设置、切流或健康检查失败时，已完成迁移会保留，修复后按原记录继续，不删除标记或清空数据库。旧版本只读检查允许兼容的追加迁移，但发布执行器拒绝把数据库迁移回旧清单。
+
+远程回归额外覆盖业务请求不执行迁移、版本完成记录匹配、首次与后续发布、失败阻止切流、DB ID 漂移、外部发布冲突及切流响应丢失后的只读对账。代码及本地差异检查不代替真实 CF 验收。
+
 ### 已有应用升级
 
-更新模板并切换平台的 `TEMPLATE_SHA` 只影响新应用。已知旧模板可使用发布平台的 `app_release_upgrade_database_binding`，传当前 projectId、最新 baseSourceVersion 和幂等键；服务端精确校验旧配置后只暂存 DB 声明，保留已有业务改动。成功后重新下载返回的 sourceVersion，再正常发布；升级工具不自动部署，也不补写业务访问层。自定义配置或已有业务数据库需由管理员单独核对，不能自动切换新库。保留现有业务源码、数据和版本历史，不能重新导入整个模板覆盖或直接 push 绕过平台源码基线。仅在控制台临时添加绑定不足以替代源码中的数据库声明。应用 Agent 的普通 app/ 提交权限仍不能修改 cloudflare.config.ts；工具不存在或不支持当前配置时报告管理员，不探测或反复提交受保护配置。
+更新模板并切换平台的 `TEMPLATE_SHA` 只影响新应用。已知旧模板可使用发布平台的 `app_release_upgrade_database_binding`，传当前 projectId、最新 baseSourceVersion 和幂等键；服务端精确校验旧配置后只暂存 DB 声明，保留已有业务改动。成功后重新下载返回的 sourceVersion，再正常发布；升级工具不自动部署，也不补写业务访问层或升级本节的发布前迁移流水线。自定义配置或已有业务数据库需由管理员单独核对，不能自动切换新库。保留现有业务源码、数据和版本历史，不能重新导入整个模板覆盖或直接 push 绕过平台源码基线。仅在控制台临时添加绑定不足以替代源码中的数据库声明。应用 Agent 的普通 app/ 提交权限仍不能修改 cloudflare.config.ts；工具不存在或不支持当前配置时报告管理员，不探测或反复提交受保护配置。
+
+从旧的请求触发迁移实现升级时，先发布一次迁移清单和表结构不变的基础设施更新，确认全部流量已使用只读检查，再在下一次发布追加字段迁移，避免旧执行器因新迁移历史拒绝请求。
 
 数据库的备份、保留和删除由管理员管理；当前发布平台的删除应用流程只删除仓库、Worker、Builds 和平台记录，不会自动删除这个独立 D1。删除应用前记录 DB ID；再次使用同名资源前先核对归属，不自动接管遗留数据库。
 

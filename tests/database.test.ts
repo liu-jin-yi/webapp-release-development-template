@@ -1,7 +1,7 @@
 import test from "node:test";
 import { strict as assert } from "node:assert";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { applyMigrations, requireDatabase, type DatabaseMigration } from "../app/lib/server/database-core.ts";
+import { applyMigrations, requireDatabase, inspectMigrations, assertMigrationsReady, recordMigrationRelease, inspectMigrationRelease, migrationPlan, type DatabaseMigration } from "../app/lib/server/database-core.ts";
 
 // Real SQLite transactions; adapt only the D1 transport, never the migration SQL.
 function fixture() {
@@ -91,4 +91,36 @@ test("a completed migration in one database does not skip another database", asy
     await applyMigrations(second.db, [initial]);
     assert.equal(second.sqlite.prepare("SELECT count(*) AS n FROM items").get()!.n, 0);
   } finally { first.sqlite.close(); second.sqlite.close(); }
+});
+
+test("business readiness checks are read-only and reject unapplied migrations", async () => {
+  const { db, sqlite } = fixture();
+  try {
+    const status = await inspectMigrations(db, [initial]);
+    assert.equal(status.ready, false); assert.deepEqual(status.pending, [initial.id]);
+    await assert.rejects(assertMigrationsReady(db, [initial]), { code: "DATABASE_SCHEMA_NOT_READY" });
+    assert.equal(sqlite.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table'").get()!.n, 0);
+    await applyMigrations(db, [initial]);
+    await assertMigrationsReady(db, [initial]);
+  } finally { sqlite.close(); }
+});
+
+test("release receipts match commit, version, schema and application; older receipts survive compatible upgrades", async () => {
+  const { db, sqlite } = fixture();
+  try {
+    const migrations = [initial];
+    const release = { commitSha: "a".repeat(40), versionId: "version-a", workerName: "app-a", schemaHash: (await migrationPlan(migrations)).schemaHash };
+    assert.equal((await inspectMigrationRelease(db, migrations, release)).ready, false);
+    await assert.rejects(recordMigrationRelease(db, migrations, release), { code: "DATABASE_SCHEMA_NOT_READY" });
+    await applyMigrations(db, migrations); await recordMigrationRelease(db, migrations, release);
+    await recordMigrationRelease(db, migrations, release);
+    assert.equal((await inspectMigrationRelease(db, migrations, release)).ready, true);
+    for (const change of [{ commitSha: "b".repeat(40) }, { versionId: "version-b" }, { workerName: "app-b" }, { schemaHash: "c".repeat(64) }]) {
+      assert.equal((await inspectMigrationRelease(db, migrations, { ...release, ...change })).ready, false);
+    }
+    await applyMigrations(db, [initial, { id: "0002_add_done", statements: ["ALTER TABLE items ADD COLUMN done INTEGER NOT NULL DEFAULT 0"] }]);
+    assert.equal((await inspectMigrationRelease(db, migrations, release)).ready, true, "old code can continue reading an expanded schema");
+    await assert.rejects(applyMigrations(db, migrations), /被删除或重新排序/, "an older release cannot migrate the database backwards");
+    assert.equal(sqlite.prepare("SELECT count(*) AS n FROM _app_release_migrations").get()!.n, 1);
+  } finally { sqlite.close(); }
 });

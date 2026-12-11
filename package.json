@@ -46,14 +46,14 @@
     "dev": "vite dev",
     "build": "vite build",
     "start": "vite preview",
-    "deploy": "vinext-cloudflare deploy",
+    "deploy": "node scripts/deploy-with-migrations.mjs",
     "preview": "npm run build && npm run start --",
     "cf-typegen": "cf workers types",
     "preinstall": "node scripts/require-cf-build.mjs",
     "prebuild": "node scripts/require-cf-build.mjs",
     "predev": "node scripts/require-cf-build.mjs",
     "predeploy": "node scripts/require-cf-build.mjs && npm run check",
-    "check": "node scripts/require-cf-build.mjs && cf workers types && tsc --noEmit && node scripts/check-release-route.mjs && node --experimental-strip-types --test tests/*.test.ts"
+    "check": "node scripts/require-cf-build.mjs && cf workers types && tsc --noEmit && node scripts/check-release-route.mjs && node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs"
   },
   "engines": {
     "node": ">=24.0.0"
