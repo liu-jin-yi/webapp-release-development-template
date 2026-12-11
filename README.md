@@ -2,6 +2,28 @@
 
 固定的 vinext 全栈开发模板，供 CreatorWeave 编辑源码，由 Cloudflare Workers Builds 远程编译发布。
 
+## Agent 开始前：完整导入，再按任务查阅
+
+平台交付当前应用的完整源码快照，包含根目录配置、依赖声明、通用组件与业务文件，不是仅有 `app/` 的代码片段。`app/` 是普通源码回传的编辑边界，不是解压或阅读边界。源码不包含 `node_modules`、Git 历史和凭据；缺少这些内容不表示源码不完整。
+
+完整解压全部文件后，按平台返回的 `files` 清单核对路径集合、文件数量、字节数、Git blob SHA-1 和执行权限；目录仅剥离归档顶层，不进行 URL 解码。路径、数量或内容不一致时停止并报告。上下文文件放在工程目录旁，保存完整文件元数据及 projectId、sourceVersion、snapshotHash，不只保存文件名。终端只展示前若干项不代表只解压了这些文件。步骤和标准库示例见 [完整源码导入与按需查阅](docs/source-import.md)。
+
+编码前依次阅读本 README、根目录依赖与锁文件、组件配置及路径别名，再枚举通用组件、阅读本次使用组件的实际导出和已有用法，最后阅读相关页面/API/WebMCP。完整解压不等于已经读懂全部源码；无需一次性把所有文件放进上下文。简短报告已核对的版本、文件数量、组件及图标来源后再编码。
+
+| 能力 | 入口与使用要求 |
+| --- | --- |
+| 依赖及版本 | `package.json` 和 `package-lock.json`；本地不安装依赖、不猜版本 |
+| 组件库与别名 | `components.json`、`tsconfig.json`；当前是 shadcn Base UI，`@/` 指向工程根目录 |
+| 通用 UI | `components/ui/`；允许读取、组合复用，普通应用提交不能修改该目录 |
+| 图标 | 默认业务图标使用已安装的 `lucide-react`；先读取 https://lucide.dev/llms.txt 并核对精确版本导出；现有组件的 Hugeicons 实现保留，已有应用统一使用其他已安装库时可沿用 |
+| 数据同步和 Toast | `app/components/AppDataProvider.tsx`、`app/lib/client/data-sync.ts`，完整接入示例见 [数据同步与通用 Toast](docs/data-sync.md) |
+| 数据库 | `app/lib/server/database.ts`；客户端只调用真实业务 API |
+| WebMCP | `app/components/WebMCPTools.tsx`；沿用当前文档注册入口、共用业务 actions 和数据同步能力 |
+
+常规 UI 图标禁止手写 SVG 路径、复制图标路径、用 CSS 或字符替代图标库。缺少本地依赖时通过可用文档工具核对精确版本声明，不因担心构建失败而静默降级。使用实际组件 API，不直接套用 Radix 版 shadcn、useToast 或 Sonner 示例。
+
+模板已经统一挂载一个 shadcn Toaster。页面和 WebMCP 写入使用共用的 mutateData 入口，相关视图通过 useDataRefresh 重新查询；提示区分“数据已保存”“数据已更新”和“数据已保存，界面更新失败”。普通查询不弹成功通知，批量操作合并提示，正在编辑的数据保留草稿并提示冲突。不要为刷新数据重载页面或 iframe，也不需要增加 WS/SSE。业务开发仍需实现真实 API、查询订阅及错误处理，模板不会猜测业务资源关系。
+
 ## 创建测试应用
 
 在 GitHub 使用 **Use this template → Create a new repository** 创建私有 `webapp-release-demo`。不要把 Agent 的开发提交写回模板。

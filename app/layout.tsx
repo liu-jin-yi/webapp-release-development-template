@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { env } from "cloudflare:workers";
 import { ReleaseReporter } from "./components/ReleaseReporter";
 import { WebMCPTools } from "./components/WebMCPTools";
+import { AppDataProvider } from "./components/AppDataProvider";
 import "./globals.css";
 import { Figtree } from "next/font/google";
 import { cn } from "@/lib/utils";
@@ -18,8 +19,12 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="zh-CN" className={cn("font-sans", figtree.variable)}>
       <body>
-        <TooltipProvider>{children}</TooltipProvider>
-        <WebMCPTools platformOrigin={env.PLATFORM_ORIGIN} />
+        <TooltipProvider>
+          <AppDataProvider>
+            {children}
+            <WebMCPTools platformOrigin={env.PLATFORM_ORIGIN} />
+          </AppDataProvider>
+        </TooltipProvider>
         <ReleaseReporter commitSha={env.RELEASE_COMMIT_SHA} platformOrigin={env.PLATFORM_ORIGIN} />
       </body>
     </html>

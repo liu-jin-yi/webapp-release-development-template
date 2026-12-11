@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
+// Business tool factories can receive useDataSync().mutateData from AppDataProvider.
+// Reuse the page's business actions; do not independently write and forget to refresh views.
 
 export function WebMCPTools({ platformOrigin }: { platformOrigin: string }) {
   useEffect(() => {
