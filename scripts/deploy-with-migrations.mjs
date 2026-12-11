@@ -1,34 +1,11 @@
 import "./require-cf-build.mjs";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrations } from "../app/lib/server/migrations.ts";
-import { publishWithMigrations, parseCfResult } from "./release-pipeline.mjs";
+import { publishWithMigrations } from "./release-pipeline.mjs";
+import { runCf } from "./cf-command.mjs";
 
-const execute = promisify(execFile);
-const cf = new URL("../node_modules/cf/bin/cf", import.meta.url);
 const vite = new URL("../node_modules/vite/bin/vite.js", import.meta.url);
 const root = new URL("../", import.meta.url);
-
-async function runCf(args, options = {}) {
-  let directory;
-  try {
-    const actual = [...args];
-    if (options.batch) {
-      directory = await mkdtemp(join(tmpdir(), "app-d1-migration-"));
-      const file = join(directory, "batch.json");
-      await writeFile(file, JSON.stringify(options.batch), { mode: 0o600 });
-      actual.push("--batch", `@${file}`);
-    }
-    const { stdout, stderr } = await execute(process.execPath, [fileURLToPath(cf), ...actual], { cwd: root, env: process.env, maxBuffer: 8 * 1024 * 1024 });
-    return parseCfResult(args, stdout, stderr);
-  } finally {
-    if (directory) await rm(directory, { recursive: true, force: true });
-  }
-}
 
 try {
   await publishWithMigrations({

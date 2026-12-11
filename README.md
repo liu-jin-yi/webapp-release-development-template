@@ -67,6 +67,8 @@ const removed = await db.prepare("DELETE FROM items WHERE id = ?").bind(id).run(
 
 `npm run deploy` 现在执行受远程环境检查保护的 `scripts/deploy-with-migrations.mjs`，顺序固定为：计算迁移清单指纹 → Vite 构建 → `cf workers versions create --prebuilt` 上传不接流量的版本 → 读取该精确版本的实际 DB ID → 执行迁移及回读校验 → 写入该版本的完成记录 → 应用 triggers → 切换该版本到 100% 流量。首次发布也使用相同流程，不通过先上线一个未迁移的版本来初始化。上传失败或无法取得版本、绑定等准确信息时直接停止，不退回普通 deploy。
 
+`scripts/cf-command.mjs` 使用无 shell 的 `execFile`，将 `JSON.stringify(batch)` 的内容直接作为 `cf d1 query --batch` 的一个参数。当前锁定的 `cf@1.0.0` 不支持 `--batch @文件路径`，这种写法会在执行 SQL 前报 `Invalid JSON in --batch`。远程回归会用实际安装的 CLI 和 `--dry-run` 核对请求内容，覆盖多条 SQL、换行、中文、引号及绑定参数，不向数据库发送查询。
+
 流水线使用 cf 的 D1 batch 查询适配器复用同一份 TS 迁移执行器和 `_app_schema_migrations` 历史，不另建一套 SQL 文件或 CLI 迁移账本。迁移完成记录保存在 `_app_release_migrations`，按版本 ID 分别记录 commit、Worker 和迁移指纹；重复执行不会重复迁移，旧版本的完成记录继续保留。切流前核对原活动版本的 DB ID 未改变、流量没有被其他发布更新；切流响应丢失时只查询结果，不自动再次发起切流。
 
 受保护的 `/api/_release` 会只读核对当前版本的迁移历史与完成记录，未就绪返回 503。发布平台还会读取该活动版本的 `RELEASE_MIGRATION_PROTOCOL` 和 `RELEASE_SCHEMA_HASH`，与接口返回的版本 ID 和指纹比对，通过后才标记发布成功。普通页面、业务 API、WebMCP 和 `/api/hello` 不执行迁移，也不开放通用 SQL 或公网迁移接口。

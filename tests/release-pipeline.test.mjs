@@ -2,6 +2,7 @@ import test from "node:test";
 import { strict as assert } from "node:assert";
 import { DatabaseSync } from "node:sqlite";
 import { cliDatabase, publishWithMigrations, parseCfResult } from "../scripts/release-pipeline.mjs";
+import { runCf } from "../scripts/cf-command.mjs";
 
 const versionId = "11111111-1111-4111-8111-111111111111";
 const databaseId = "22222222-2222-4222-8222-222222222222";
@@ -110,6 +111,21 @@ test("D1 transport preserves parameter binding and rejects mixed database batche
   assert.deepEqual(calls[0].input.batch, [{ sql: "SELECT ? AS value", params: ["quoted'value"] }]);
   await assert.rejects(first.batch([second.prepare("SELECT 1")]));
   assert.equal(calls.length, 1);
+});
+
+test("the installed cf CLI accepts migration batches as JSON without executing queries", async () => {
+  const batch = [
+    { sql: "CREATE TABLE IF NOT EXISTS _app_schema_migrations (id TEXT PRIMARY KEY)", params: [] },
+    { sql: "SELECT ? AS title,\n? AS count, ? AS note", params: ["中文 'quoted' \"double\"\\path\n$(unused) `unused`", 2, null] },
+  ];
+  // Exercise the production process runner and the real CLI parser, not a mock.
+  // --dry-run only renders the request: it never creates tables or sends SQL.
+  const request = await runCf(["d1", "query", databaseId, "--dry-run"], { batch });
+  assert.equal(request.command, "cf d1 query");
+  assert.equal(request.method, "POST");
+  assert.ok(request.url.endsWith(`/d1/database/${databaseId}/query`));
+  assert.equal(request.bodyKind, "json");
+  assert.deepEqual(request.body, { batch });
 });
 
 test("CLI output parsing accepts exact upload identities and fails closed on ambiguous output", () => {
