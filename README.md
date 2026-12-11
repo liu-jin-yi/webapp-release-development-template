@@ -17,6 +17,58 @@
 
 CF 默认注入 WORKERS_CI_COMMIT_SHA，配置会把它作为 RELEASE_COMMIT_SHA 绑定到部署应用。`GET /api/_release` 和 iframe 就绪消息用于核对真实部署版本。
 
+## 应用数据库
+
+模板在 `cloudflare.config.ts` 中固定声明 `DB: bindings.d1(...)`，数据库名为 `<APP_WORKER_NAME>-db`。每个应用使用自己的数据库，禁止绑定发布平台的 `app-release` 数据库。当前锁定的 `cf@1.0.0` 在首次远程部署时自动创建缺失的 D1；后续部署复用同一 Worker 的数据库，不通过变更应用名称或重新建库解决错误。数据库不属于 Git 仓库，重新发布不会清空数据。
+
+应用构建部署 token 除 Workers 部署权限外，还需要目标账号的 D1 创建权限。若自动建库失败，在远程构建日志中核对 D1 权限；不要把发布平台状态中的“发布平台 D1 数据库绑定”误认为应用数据库已就绪。管理员也可预先创建应用专属 D1，在该应用的 Build variables 中设置 `APP_DATABASE_ID` 固定数据库 ID；已有数据时必须固定原数据库，不能切换到新库。
+
+服务端从 `@/app/lib/server/database` 导入 `getDatabase()` 或 `getMigratedDatabase()`。`@/` 指向工程根目录，`@/lib/...` 不指向 `app/lib/...`。客户端不能导入这些服务端模块，只能调用业务 API。只使用明确的 `env.DB`，禁止遍历绑定或用 `typeof binding.prepare === "function"` 猜数据库：ASSETS 等 RPC 绑定可能误通过该检查，调用时才报 `The RPC receiver does not implement the method "prepare"`。
+
+`GET /api/hello` 只执行 `SELECT 1 AS ok`，不建表、不写业务数据。成功返回 `database: { binding: "DB", reachable: true }`；缺少绑定或查询失败返回 HTTP 503。发布平台应在这一探测成功后才确认应用健康；健康探测不代表业务 CRUD 已完成验收。
+
+### 建表和迁移
+
+在允许编辑的 `app/lib/server/migrations.ts` 中按 ID 递增追加迁移，每个 `statements` 元素只包含一条 SQL。例如：
+
+```ts
+import type { DatabaseMigration } from "./database-core.ts";
+
+export const migrations: readonly DatabaseMigration[] = [
+  {
+    id: "0001_create_items",
+    statements: [
+      "CREATE TABLE items (id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+    ],
+  },
+];
+```
+
+在业务 API 通过参数校验和权限校验后调用 `await getMigratedDatabase()`，再执行查询或写入。迁移和成功标记在同一个 D1 `batch` 事务提交；失败会回滚且不记录成功，并发首请求可复用已完成的同一迁移。已应用的迁移有校验和，不能修改、删除或重排；字段变更用新的迁移 ID 追加，不能 `DROP TABLE` 后重建来掩盖错误。迁移错误必须让当前业务操作失败，不能返回空列表或保存成功。
+
+API 中的数据库操作示例（放在服务端业务函数内，先校验并授权 `id`、`title`；不要开放通用 SQL 接口）：
+
+```ts
+import { getMigratedDatabase } from "@/app/lib/server/database";
+
+const db = await getMigratedDatabase();
+// 新增：await 写入成功后再返回 API 成功。
+await db.prepare("INSERT INTO items (id, title) VALUES (?, ?)").bind(id, title).run();
+// 查询真实记录。
+const item = await db.prepare("SELECT id, title, created_at FROM items WHERE id = ?").bind(id).first();
+// 修改、删除时用 meta.changes 判断目标是否存在，不能伪报成功。
+const updated = await db.prepare("UPDATE items SET title = ? WHERE id = ?").bind(title, id).run();
+const removed = await db.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
+```
+
+这些是开发示例，没有预置公开的业务写入入口；新增业务 API、界面和 WebMCP 工具时必须共用相同的业务逻辑与权限。远程 `npm run check` 使用真实 SQLite 回归验证 RPC 误识别、重复迁移、数据保留、失败回滚、并发迁移和数据库隔离。发布后仍需用已授权测试数据执行写入、重新查询、刷新和重新打开验证。
+
+### 已有应用升级
+
+更新模板并切换平台的 `TEMPLATE_SHA` 只影响新应用。已知旧模板可使用发布平台的 `app_release_upgrade_database_binding`，传当前 projectId、最新 baseSourceVersion 和幂等键；服务端精确校验旧配置后只暂存 DB 声明，保留已有业务改动。成功后重新下载返回的 sourceVersion，再正常发布；升级工具不自动部署，也不补写业务访问层。自定义配置或已有业务数据库需由管理员单独核对，不能自动切换新库。保留现有业务源码、数据和版本历史，不能重新导入整个模板覆盖或直接 push 绕过平台源码基线。仅在控制台临时添加绑定不足以替代源码中的数据库声明。应用 Agent 的普通 app/ 提交权限仍不能修改 cloudflare.config.ts；工具不存在或不支持当前配置时报告管理员，不探测或反复提交受保护配置。
+
+数据库的备份、保留和删除由管理员管理；当前发布平台的删除应用流程只删除仓库、Worker、Builds 和平台记录，不会自动删除这个独立 D1。删除应用前记录 DB ID；再次使用同名资源前先核对归属，不自动接管遗留数据库。
+
 ## 编辑边界
 
 只在 CreatorWeave Act 模式中编辑源码；不在本地或网页工作区运行依赖安装、dev server、编译或部署。npm 脚本带远程环境检查。所有安装、类型检查、构建和部署均在 Cloudflare 执行。

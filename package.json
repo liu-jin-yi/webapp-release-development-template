@@ -53,7 +53,7 @@
     "prebuild": "node scripts/require-cf-build.mjs",
     "predev": "node scripts/require-cf-build.mjs",
     "predeploy": "node scripts/require-cf-build.mjs && npm run check",
-    "check": "node scripts/require-cf-build.mjs && cf workers types && tsc --noEmit && node scripts/check-release-route.mjs"
+    "check": "node scripts/require-cf-build.mjs && cf workers types && tsc --noEmit && node scripts/check-release-route.mjs && node --experimental-strip-types --test tests/*.test.ts"
   },
   "engines": {
     "node": ">=24.0.0"

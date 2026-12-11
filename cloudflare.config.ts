@@ -1,8 +1,10 @@
 import { bindings, defineConfig, defineWorker } from "cf/config";
 
+const workerName = process.env.APP_WORKER_NAME || "webapp-release-development-template";
+
 export default defineConfig({
   worker: defineWorker({
-    name: process.env.APP_WORKER_NAME || "webapp-release-development-template",
+    name: workerName,
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-12-09",
     compatibilityFlags: ["nodejs_compat"],
@@ -14,6 +16,9 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
+      // Each application has its own database. cf provisions it on first deploy.
+      // APP_DATABASE_ID can pin a previously provisioned database during upgrades.
+      DB: bindings.d1({ id: process.env.APP_DATABASE_ID || undefined, name: `${workerName}-db` }),
       RELEASE_COMMIT_SHA: bindings.text(process.env.WORKERS_CI_COMMIT_SHA || "unknown"),
       PLATFORM_ORIGIN: bindings.text(process.env.PLATFORM_ORIGIN || ""),
     },
