@@ -27,7 +27,7 @@ export function ExportButton<T>({ rows, columns, format, filename, label = "导�
       const url = URL.createObjectURL(new Blob([content], { type }));
       const link = document.createElement("a");
       link.href = url; link.download = `${filename.replace(/\.(csv|xlsx)$/i, "")}.${format}`;
-      document.body.append(link); link.click(); link.remove();
+      document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (failure) {
       const next = failure instanceof Error ? failure : new Error("导出失败");

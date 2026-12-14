@@ -5,7 +5,7 @@ import {
   useTable, tableFeatures, columnFilteringFeature, globalFilteringFeature, columnVisibilityFeature,
   rowSortingFeature, rowPaginationFeature, rowSelectionFeature, createFilteredRowModel,
   createSortedRowModel, createPaginatedRowModel, filterFns, sortFns, functionalUpdate,
-  type ColumnDef, type RowSelectionState,
+  type ColumnDef, type RowData, type RowSelectionState,
 } from "@tanstack/react-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,8 +21,8 @@ const features = tableFeatures({
   paginatedRowModel: createPaginatedRowModel(), filterFns, sortFns,
 });
 
-export type OfficeColumn<T> = ColumnDef<typeof features, T>;
-type CommonProps<T> = {
+export type OfficeColumn<T extends RowData> = ColumnDef<typeof features, T>;
+type CommonProps<T extends RowData> = {
   data: T[];
   columns: OfficeColumn<T>[];
   getRowId: (row: T) => string;
@@ -36,12 +36,12 @@ type CommonProps<T> = {
   onSelectionChange?: (selection: RowSelectionState) => void;
   renderSelectionActions?: (ids: string[]) => ReactNode;
 };
-export type DataTableProps<T> = CommonProps<T> & (
+export type DataTableProps<T extends RowData> = CommonProps<T> & (
   | { mode: "server"; rowCount: number; query: DataTableQuery; onQueryChange: (query: DataTableQuery) => void }
   | { mode?: "client"; rowCount?: never; query?: DataTableQuery; onQueryChange?: (query: DataTableQuery) => void }
 );
 
-export function DataTable<T>(props: DataTableProps<T>) {
+export function DataTable<T extends RowData>(props: DataTableProps<T>) {
   const { data, columns, getRowId, label, loading, error, onRetry, filters = [], selectable, renderSelectionActions } = props;
   const [localQuery, setLocalQuery] = useState(createTableQuery);
   const [localSelection, setLocalSelection] = useState<RowSelectionState>({});
