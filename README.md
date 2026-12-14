@@ -15,6 +15,7 @@
 | 依赖及版本 | `package.json` 和 `package-lock.json`；本地不安装依赖、不猜版本 |
 | 组件库与别名 | `components.json`、`tsconfig.json`；当前是 shadcn Base UI，`@/` 指向工程根目录 |
 | 通用 UI | `components/ui/`；允许读取、组合复用，普通应用提交不能修改该目录 |
+| 通用办公能力 | `components/office/`、`lib/office/`；表单、DataTable、CSV/XLSX、富文本、排序和金额工具，入口与用法见 [办公能力](docs/office-capabilities.md) |
 | 图标 | 默认业务图标使用已安装的 `lucide-react`；先读取 https://lucide.dev/llms.txt 并核对精确版本导出；现有组件的 Hugeicons 实现保留，已有应用统一使用其他已安装库时可沿用 |
 | 数据同步和 Toast | `app/components/AppDataProvider.tsx`、`app/lib/client/data-sync.ts`，完整接入示例见 [数据同步与通用 Toast](docs/data-sync.md) |
 | 数据库 | `app/lib/server/database.ts`；客户端只调用真实业务 API |
