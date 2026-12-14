@@ -51,7 +51,7 @@ test("XLSX round-trip retains exact strings and supports worksheet selection", a
   const buffer = await exportXlsx(data, [{ header: "编号", value: row => row.code }, { header: "金额", value: row => row.amount }, { header: "名称", value: row => row.title }]);
   const sheets = await parseXlsx(buffer);
   assert.deepEqual(sheets[0].rows[0].values, ["001", "9007199254740993.01", "中文"]);
-  const ExcelJS = await import("exceljs");
+  const { default: ExcelJS } = await import("exceljs");
   const book = new ExcelJS.Workbook();
   book.addWorksheet("第一张").addRows([["编号"], ["1"]]);
   book.addWorksheet("第二张").addRows([["编号"], ["2"]]);
@@ -61,7 +61,7 @@ test("XLSX round-trip retains exact strings and supports worksheet selection", a
 });
 
 test("XLSX formulas and row-limit violations fail explicitly", async () => {
-  const ExcelJS = await import("exceljs");
+  const { default: ExcelJS } = await import("exceljs");
   const book = new ExcelJS.Workbook();
   const sheet = book.addWorksheet("公式");
   sheet.addRow(["金额"]); sheet.addRow([{ formula: "1+1", result: 2 }]);
