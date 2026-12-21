@@ -168,3 +168,11 @@ console.log(await context.executeTool(tool, {}));
 用户在平台当前应用的“版本与数据 → 恢复点”执行应用与整库配套恢复；会覆盖恢复点之后的数据、表结构及迁移记录，保留开发源码和草稿。首版只使用 D1 原生窗口，免费 7 天、付费 30 天，Worker 版本不可用或书签过期则不能恢复。结果未知时维持维护，并核对同一任务，不重复发送恢复请求。
 
 新增许可顺序、响应流与后台租约、请求重试和凭据脱敏用例，仍由本仓库现有 CF Workers Builds 的 `npm run check` 执行。本地只编辑和静态审查，真实维护、Time Travel 与失败补偿需使用可丢弃应用远程演练。
+
+### 请求生命周期日志
+
+`release-control.ts` 记录 `event=application-request`、`source=application` 的 JSON 日志，并在登记请求时把随机生成的 `requestId`、HTTP 方法和不含查询参数的路径传给平台。平台使用同一个请求 ID 和返回的 `leaseId` 关联持久化登记、释放与排空阻塞记录。正常路径包含 `request_started`、`admitted`、`handler_completed`、`response_started`（仅首个块）、`response_completed`、`finish_started` 和 `finish_completed`。日志还包含版本、耗时、`handlerDone`、`bodyDone`、后台任务数和已读取响应的块/字节数；不输出响应内容。
+
+客户端中断、底层流取消、流读取失败、后台任务开始/结束/失败、后台登记失败和释放 RPC 失败均有独立阶段。每项后台任务有一个 `backgroundId`。排查时先从平台 `drain_blocked.pending` 找到请求 ID，再查询应用侧最后阶段；`finish_failed` 对照平台 `finish_committed`，可区分未完成释放与回执丢失。日志不包含请求体、Cookie、授权头、探测凭据、原始异常消息或堆栈；只输出固定错误分类。日志失败不会改变业务结果，也不会增加释放重试或超时清空租约。
+
+需要先部署平台的可选请求上下文支持，再升级应用入口。提交模板及远程检查通过、更新平台固定模板 SHA 后，新建应用使用新版入口；已有应用需通过平台现有恢复基础设施升级流程暂存并正常发布，不会自动覆盖业务源码。历史请求缺失的上下文不能补录。取消、响应读取、后台拒绝、释放失败、上下文关联与脱敏回归用例随模板现有 CF `npm run check` 执行；本地仅静态审查及差异检查。
