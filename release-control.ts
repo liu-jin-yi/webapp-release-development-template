@@ -26,8 +26,7 @@ function requestFailure(error: unknown) {
 
 /** HTTP-only admission. Request bodies, response streams and waitUntil work retain the same lease. */
 export function recoveryFetch(handler: RecoveryFetchHandler) {
-  return async (...[request, env, ctx]: Parameters<RecoveryFetchHandler>): Promise<Response> => {
-    if (env.RELEASE_RECOVERY_PROTOCOL !== '1') return handler(request, env, ctx);
+  const handle = async (...[request, env, ctx]: Parameters<RecoveryFetchHandler>): Promise<Response> => {
     const control = env.APPLICATION_RELEASE_CONTROL;
     const maintenance = () => new Response('应用正在维护，请稍后重试。', { status: 503,
       headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '5' } });
@@ -49,6 +48,10 @@ export function recoveryFetch(handler: RecoveryFetchHandler) {
       log('admission_rejected', { reason: !control ? 'missing_control' : 'unsupported_websocket' });
       return maintenance();
     }
+    if (request.signal.aborted) {
+      log('admission_rejected', { reason: 'aborted' });
+      return new Response(null, { status: 499 });
+    }
     const aborted = () => log('request_aborted');
     const cleanup = () => request.signal.removeEventListener('abort', aborted);
     request.signal.addEventListener('abort', aborted, { once: true });
@@ -66,10 +69,17 @@ export function recoveryFetch(handler: RecoveryFetchHandler) {
           }, error => {
             log('finish_failed', requestFailure(error)); cleanup(); throw error;
           });
+          ctx.waitUntil(closing);
         } catch (error) { log('finish_failed', requestFailure(error)); throw error; }
       }
       return closing ?? Promise.resolve();
     };
+    if (request.signal.aborted) {
+      log('admission_cancelled');
+      handlerDone = true; bodyDone = true;
+      await finish();
+      return new Response(null, { status: 499 });
+    }
     const context = new Proxy(ctx, { get(target, property) {
       if (property === 'waitUntil') return (promise: Promise<unknown>) => {
         const backgroundId = ++backgroundSequence;
@@ -90,25 +100,47 @@ export function recoveryFetch(handler: RecoveryFetchHandler) {
       log('handler_completed', { status: response.status, hasBody: !!response.body });
       if (!response.body) { bodyDone = true; log('response_completed'); await finish(); return response; }
       const reader = response.body.getReader();
+      let responseCancelling = false;
       return new Response(new ReadableStream<Uint8Array>({
         async pull(controller) {
           try {
             const chunk = await reader.read();
+            if (responseCancelling) return;
             if (chunk.done) { bodyDone = true; log('response_completed'); await finish(); controller.close(); }
             else {
               chunksRead++; bytesRead += chunk.value.byteLength;
               if (chunksRead === 1) log('response_started');
               controller.enqueue(chunk.value);
             }
-          } catch (error) { bodyDone = true; log('response_failed', requestFailure(error)); await finish(); controller.error(error); }
+          } catch (error) { if (responseCancelling) return; bodyDone = true; log('response_failed', requestFailure(error)); await finish(); controller.error(error); }
         },
-        async cancel(reason) {
-          log('response_cancel_started');
-          try { await reader.cancel(reason); bodyDone = true; log('response_cancelled'); }
-          catch (error) { bodyDone = true; log('response_cancel_failed', requestFailure(error)); throw error; }
-          finally { bodyDone = true; await finish(); }
+        cancel(reason) {
+          const cancellation = (async () => {
+            responseCancelling = true;
+            log('response_cancel_started');
+            try { await reader.cancel(reason); bodyDone = true; log('response_cancelled'); }
+            catch (error) { bodyDone = true; log('response_cancel_failed', requestFailure(error)); throw error; }
+            finally { bodyDone = true; await finish(); }
+          })();
+          ctx.waitUntil(cancellation);
+          return cancellation;
         },
       }), { status: response.status, statusText: response.statusText, headers: response.headers });
     } catch (error) { handlerDone = true; bodyDone = true; log('request_failed', requestFailure(error)); await finish(); throw error; }
+  };
+  return async (...args: Parameters<RecoveryFetchHandler>): Promise<Response> => {
+    const [request, env, ctx] = args;
+    if (env.RELEASE_RECOVERY_PROTOCOL !== '1') return handler(...args);
+    // Register before starting admission: a disconnected caller must not cancel
+    // the RPC after the gate commits a lease but before we receive its ID.
+    const execution = Promise.resolve().then(() => handle(...args)).then(async response => {
+      if (request.signal.aborted) {
+        await response.body?.cancel();
+        return new Response(null, { status: 499 });
+      }
+      return response;
+    });
+    ctx.waitUntil(execution);
+    return execution;
   };
 }

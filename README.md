@@ -176,3 +176,11 @@ console.log(await context.executeTool(tool, {}));
 客户端中断、底层流取消、流读取失败、后台任务开始/结束/失败、后台登记失败和释放 RPC 失败均有独立阶段。每项后台任务有一个 `backgroundId`。排查时先从平台 `drain_blocked.pending` 找到请求 ID，再查询应用侧最后阶段；`finish_failed` 对照平台 `finish_committed`，可区分未完成释放与回执丢失。日志不包含请求体、Cookie、授权头、探测凭据、原始异常消息或堆栈；只输出固定错误分类。日志失败不会改变业务结果，也不会增加释放重试或超时清空租约。
 
 需要先部署平台的可选请求上下文支持，再升级应用入口。提交模板及远程检查通过、更新平台固定模板 SHA 后，新建应用使用新版入口；已有应用需通过平台现有恢复基础设施升级流程暂存并正常发布，不会自动覆盖业务源码。历史请求缺失的上下文不能补录。取消、响应读取、后台拒绝、释放失败、上下文关联与脱敏回归用例随模板现有 CF `npm run check` 执行；本地仅静态审查及差异检查。
+
+### 租约申请期间的请求取消
+
+入口在发出 `admit` 前将本次申请、处理及必要的响应取消收尾登记到原始 `ctx.waitUntil`，防止客户端在平台登记租约后、应用收到租约 ID 前断开，导致调用链被直接取消。已经取消的请求不申请租约；申请过程中取消则等待登记结果，拿到 ID 后跳过业务处理并释放，内部返回无响应体的 499。处理函数已开始时，等待其结束，再取消未交付的响应；底层流取消未完成时，即使挂起的读取返回 EOF，也不提前释放。业务登记的后台工作仍须全部结束。正常响应末尾的 `finish` RPC 另外登记到原始 `ctx.waitUntil`，避免最后一次释放随 HTTP 上下文结束而中断；不计入业务后台任务数，不增加释放重试。
+
+这是一段有界的执行保护，受 Cloudflare 客户端断开后最多 30 秒的 `waitUntil` 限制，不能覆盖执行器崩溃或永久不结束的业务。无法确认完成时仍保留租约，不增加超时删除。原有两条历史记录不会因部署模板或平台而自动清除；应用必须实际升级 `release-control.ts` 才会使用修复，已有阻塞任务仍须先核对和收尾。模板兼容日期 `2026-12-09` 已默认支持断连时触发请求 signal，无需新增兼容标志。延迟登记回执、预先取消、处理途中断连、异步流取消及最终释放保护的回归用例由模板现有 CF 检查运行。
+
+参考：[Workers 执行上下文与 waitUntil](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil)、[请求 signal](https://developers.cloudflare.com/workers/runtime-apis/request/)、[RPC 生命周期](https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/)。

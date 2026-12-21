@@ -142,3 +142,130 @@ test('response read errors are recorded with the final request state', async t =
   assert.equal(finishes, 1); assert.equal(logs.find(value => value.stage === 'response_failed')!.bodyDone, true);
   assert.equal(JSON.stringify(logs).includes('SECRET_'), false);
 });
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('disconnect during admission retains the committed lease until its delayed receipt can be released', async t => {
+  const logs = captureLifecycle(t);
+  const started = deferred<void>(); const receipt = deferred<string>();
+  const pending: Promise<unknown>[] = []; const leases = new Set<string>();
+  let protectedBeforeAdmission = false; let businessCalls = 0; let finishes = 0;
+  const env = { RELEASE_RECOVERY_PROTOCOL: '1', RELEASE_VERSION: { id: 'version' },
+    APPLICATION_RELEASE_CONTROL: {
+      async admit() {
+        protectedBeforeAdmission = pending.length > 0;
+        leases.add('committed-lease'); started.resolve();
+        return receipt.promise;
+      },
+      async finish(id: string) { assert.equal(id, 'committed-lease'); leases.delete(id); finishes++; },
+    } } as unknown as RecoveryEnvironment;
+  const abort = new AbortController();
+  const request = new Request('https://application.test/api/applications', { signal: abort.signal }) as Parameters<RecoveryFetchHandler>[0];
+  const handler = recoveryFetch(async () => { businessCalls++; return new Response(null, { status: 204 }); });
+  const result = handler(request, env, { waitUntil(value: Promise<unknown>) { pending.push(value); } } as unknown as ExecutionContext);
+  await started.promise;
+  abort.abort();
+  assert.equal(leases.size, 1, 'the lease cannot be discarded while admission is unresolved');
+  receipt.resolve('committed-lease');
+  assert.equal((await result).status, 499);
+  await Promise.all(pending);
+  assert.equal(protectedBeforeAdmission, true, 'waitUntil is registered before invoking the admission RPC');
+  assert.equal(businessCalls, 0); assert.equal(finishes, 1); assert.equal(leases.size, 0);
+  assert.ok(logs.some(value => value.stage === 'admission_cancelled'));
+  assert.equal(logs.at(-1)!.stage, 'finish_completed');
+});
+
+test('a request cancelled before admission never acquires a lease or invokes business code', async t => {
+  captureLifecycle(t);
+  const pending: Promise<unknown>[] = []; let admissions = 0; let finishes = 0; let businessCalls = 0;
+  const env = { RELEASE_RECOVERY_PROTOCOL: '1', RELEASE_VERSION: { id: 'version' },
+    APPLICATION_RELEASE_CONTROL: { async admit() { admissions++; return 'lease'; }, async finish() { finishes++; } } } as unknown as RecoveryEnvironment;
+  const abort = new AbortController(); abort.abort();
+  const request = new Request('https://application.test/', { signal: abort.signal }) as Parameters<RecoveryFetchHandler>[0];
+  const handler = recoveryFetch(async () => { businessCalls++; return new Response('business'); });
+  assert.equal((await handler(request, env, { waitUntil(value: Promise<unknown>) { pending.push(value); } } as unknown as ExecutionContext)).status, 499);
+  await Promise.all(pending);
+  assert.equal(admissions, 0); assert.equal(businessCalls, 0); assert.equal(finishes, 0);
+});
+
+test('disconnect during business work waits for the handler, background work and asynchronous stream cancellation', async t => {
+  const logs = captureLifecycle(t);
+  const started = deferred<void>(); const completeHandler = deferred<void>();
+  const background = deferred<void>(); const cancelStarted = deferred<void>(); const completeCancel = deferred<void>();
+  const pending: Promise<unknown>[] = []; let finishes = 0; let cancelled = false;
+  const env = { RELEASE_RECOVERY_PROTOCOL: '1', RELEASE_VERSION: { id: 'version' },
+    APPLICATION_RELEASE_CONTROL: { async admit() { return 'lease'; }, async finish() { assert.equal(cancelled, true); finishes++; } } } as unknown as RecoveryEnvironment;
+  const handler = recoveryFetch(async (_request, _env, ctx) => {
+    ctx.waitUntil(background.promise); started.resolve();
+    await completeHandler.promise;
+    return new Response(new ReadableStream({ async cancel() { cancelStarted.resolve(); await completeCancel.promise; cancelled = true; } }));
+  });
+  const abort = new AbortController();
+  const request = new Request('https://application.test/', { signal: abort.signal }) as Parameters<RecoveryFetchHandler>[0];
+  const result = handler(request, env, { waitUntil(value: Promise<unknown>) { pending.push(value); } } as unknown as ExecutionContext);
+  await started.promise;
+  abort.abort(); assert.equal(finishes, 0, 'abort cannot release a running handler');
+  completeHandler.resolve(); await cancelStarted.promise;
+  background.resolve();
+  // Await the tracked business task while the underlying cancel is still pending.
+  await pending[1];
+  assert.equal(finishes, 0, 'reader EOF during cancellation cannot release an unfinished cancellation');
+  completeCancel.resolve();
+  assert.equal((await result).status, 499);
+  await Promise.all(pending);
+  assert.equal(finishes, 1);
+  assert.ok(logs.findIndex(value => value.stage === 'response_cancelled') < logs.findIndex(value => value.stage === 'finish_started'));
+});
+
+test('the final release RPC stays protected after response consumption reaches EOF', async t => {
+  captureLifecycle(t);
+  const finishStarted = deferred<void>(); const finishReceipt = deferred<void>();
+  const pending: Promise<unknown>[] = []; let finishes = 0;
+  const env = { RELEASE_RECOVERY_PROTOCOL: '1', RELEASE_VERSION: { id: 'version' },
+    APPLICATION_RELEASE_CONTROL: { async admit() { return 'lease'; }, async finish() { finishes++; finishStarted.resolve(); await finishReceipt.promise; } } } as unknown as RecoveryEnvironment;
+  const response = await recoveryFetch(async () => new Response('body'))(incomingRequest(), env,
+    { waitUntil(value: Promise<unknown>) { pending.push(value); } } as unknown as ExecutionContext);
+  const countBeforeFinish = pending.length;
+  const reading = response.text();
+  await finishStarted.promise;
+  assert.equal(pending.length, countBeforeFinish + 1, 'finish is independently registered with waitUntil');
+  finishReceipt.resolve();
+  assert.equal(await reading, 'body'); await Promise.all(pending);
+  assert.equal(finishes, 1);
+});
+
+test('cancellation after returning a response protects asynchronous stream cleanup before releasing', async t => {
+  captureLifecycle(t);
+  const cancelStarted = deferred<void>(); const completeCancel = deferred<void>();
+  const pending: Promise<unknown>[] = []; let finishes = 0;
+  const env = { RELEASE_RECOVERY_PROTOCOL: '1', RELEASE_VERSION: { id: 'version' },
+    APPLICATION_RELEASE_CONTROL: { async admit() { return 'lease'; }, async finish() { finishes++; } } } as unknown as RecoveryEnvironment;
+  const response = await recoveryFetch(async () => new Response(new ReadableStream({
+    async cancel() { cancelStarted.resolve(); await completeCancel.promise; },
+  })))(incomingRequest(), env,
+    { waitUntil(value: Promise<unknown>) { pending.push(value); } } as unknown as ExecutionContext);
+  const countBeforeCancel = pending.length;
+  const cancellation = response.body!.cancel();
+  await cancelStarted.promise;
+  assert.equal(pending.length, countBeforeCancel + 1, 'stream cancellation has its own protected lifetime');
+  assert.equal(finishes, 0);
+  completeCancel.resolve(); await cancellation; await Promise.all(pending);
+  assert.equal(finishes, 1);
+});
+
+test('rejected admission settles protected work without invoking business code or reporting release success', async t => {
+  const logs = captureLifecycle(t); const pending: Promise<unknown>[] = [];
+  let businessCalls = 0; let finishes = 0;
+  const env = { RELEASE_RECOVERY_PROTOCOL: '1', RELEASE_VERSION: { id: 'version' },
+    APPLICATION_RELEASE_CONTROL: { async admit() { throw new Error('unavailable'); }, async finish() { finishes++; } } } as unknown as RecoveryEnvironment;
+  const response = await recoveryFetch(async () => { businessCalls++; return new Response('business'); })(incomingRequest(), env,
+    { waitUntil(value: Promise<unknown>) { pending.push(value); } } as unknown as ExecutionContext);
+  assert.equal(response.status, 503); await Promise.all(pending);
+  assert.equal(businessCalls, 0); assert.equal(finishes, 0);
+  assert.ok(logs.some(value => value.stage === 'admission_failed'));
+  assert.equal(logs.some(value => value.stage === 'finish_completed'), false);
+});
