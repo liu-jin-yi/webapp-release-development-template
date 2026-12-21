@@ -17,6 +17,6 @@ Git blob 哈希是 `SHA1(b"blob " + 原始字节数十进制 + NUL + 原始字�
 
 ## 编码前能力查阅
 
-先读取 README，再核对 package.json、锁文件、components.json、tsconfig.json。枚举 `components/ui` 后按任务读取所需组件的实际导出、Props 和现有用法，不猜 React、图标库或组件库版本。当前模板的 shadcn 基于 Base UI，不能直接照搬其他版本的 useToast、Radix 或 Sonner 示例。lucide 图标先查文档再核对安装版本导出；本地没有 node_modules 时使用可用工具查看精确版本声明，不安装依赖来探测。
+先读取 README 和 `docs/preinstalled-dependencies.md`（当前模板存在时），再核对 package.json、锁文件、components.json、tsconfig.json。枚举 `components/ui` 后按任务读取所需组件的实际导出、Props 和现有用法，不猜 React、图标库或组件库版本。涉及金额、校验、表单、表格、CSV/XLSX、富文本或排序时，按预装依赖导航强制优先复用 `components/office`、`lib/office` 及对应预装依赖，并核对锁定版本对应的官方文档/`llms.txt` 或本地说明。当前模板的 shadcn 基于 Base UI，不能直接照搬其他版本的 useToast、Radix 或 Sonner 示例。lucide 图标先查文档再核对安装版本导出；本地没有 node_modules 时使用可用工具查看精确版本声明，不安装依赖来探测。
 
 随后按任务阅读相关页面、API、WebMCP 和数据层。报告已核对的源码版本、文件数量、组件路径及图标来源；不要声称已通读所有源码。完整导入、类型检查通过、工具返回成功都不能代替实际 UI 验收。

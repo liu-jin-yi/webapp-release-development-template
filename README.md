@@ -8,14 +8,14 @@
 
 完整解压全部文件后，按平台返回的 `files` 清单核对路径集合、文件数量、字节数、Git blob SHA-1 和执行权限；目录仅剥离归档顶层，不进行 URL 解码。路径、数量或内容不一致时停止并报告。上下文文件放在工程目录旁，保存完整文件元数据及 projectId、sourceVersion、snapshotHash，不只保存文件名。终端只展示前若干项不代表只解压了这些文件。步骤和标准库示例见 [完整源码导入与按需查阅](docs/source-import.md)。
 
-编码前依次阅读本 README、根目录依赖与锁文件、组件配置及路径别名，再枚举通用组件、阅读本次使用组件的实际导出和已有用法，最后阅读相关页面/API/WebMCP。完整解压不等于已经读懂全部源码；无需一次性把所有文件放进上下文。简短报告已核对的版本、文件数量、组件及图标来源后再编码。
+编码前依次阅读本 README、[预装依赖与公共能力复用](docs/preinstalled-dependencies.md)、根目录依赖与锁文件、组件配置及路径别名，再枚举通用组件、阅读本次使用组件的实际导出和已有用法，最后阅读相关页面/API/WebMCP。涉及金额、校验、表单、表格、CSV/XLSX、富文本或排序时，必须按该导航文档优先复用预装公共入口与依赖，并按其指向核对锁定版本对应的官方文档/`llms.txt` 或本地说明。完整解压不等于已经读懂全部源码；无需一次性把所有文件放进上下文。简短报告已核对的版本、文件数量、组件及图标来源后再编码。
 
 | 能力 | 入口与使用要求 |
 | --- | --- |
 | 依赖及版本 | `package.json` 和 `package-lock.json`；本地不安装依赖、不猜版本 |
 | 组件库与别名 | `components.json`、`tsconfig.json`；当前是 shadcn Base UI，`@/` 指向工程根目录 |
 | 通用 UI | `components/ui/`；允许读取、组合复用，普通应用提交不能修改该目录 |
-| 通用办公能力 | `components/office/`、`lib/office/`；表单、DataTable、CSV/XLSX、富文本、排序和金额工具，入口与用法见 [办公能力](docs/office-capabilities.md) |
+| 通用办公能力 | 必须优先复用 `components/office/`、`lib/office/` 与已预装依赖（`zod`、`react-hook-form`、`@tanstack/react-table`、`papaparse`、`exceljs`、`@tiptap/*`、`@dnd-kit/*`、`decimal.js`），不得在 `app/` 中自行重复实现等价的表单、表格、CSV/XLSX、富文本、排序或金额能力；强制规则、锁定版本与官方文档入口见 [预装依赖与公共能力复用](docs/preinstalled-dependencies.md)，用法见 [办公能力](docs/office-capabilities.md) |
 | 图标 | 默认业务图标使用已安装的 `lucide-react`；先读取 https://lucide.dev/llms.txt 并核对精确版本导出；现有组件的 Hugeicons 实现保留，已有应用统一使用其他已安装库时可沿用 |
 | 数据同步和 Toast | `app/components/AppDataProvider.tsx`、`app/lib/client/data-sync.ts`，完整接入示例见 [数据同步与通用 Toast](docs/data-sync.md) |
 | 数据库 | `app/lib/server/database.ts`；客户端只调用真实业务 API |
